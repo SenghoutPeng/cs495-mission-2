@@ -1,0 +1,16 @@
+# Alternative single-file Caddy configuration with automatic Let's Encrypt HTTPS
+
+app.vaultsync.example.com {
+    root * /var/www/vaultsync
+    encode gzip
+    try_files {path} /index.html
+    file_server
+}
+
+api.vaultsync.example.com {
+    request_body {
+        max_size 512MB
+    }
+    reverse_proxy 127.0.0.1:8080
+}
+

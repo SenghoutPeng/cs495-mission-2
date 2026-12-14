@@ -1,0 +1,18 @@
+-- Rollback VaultSync Initial Database Schema
+
+DROP TABLE IF EXISTS audit_logs CASCADE;
+DROP TABLE IF EXISTS synchronization_items CASCADE;
+DROP TABLE IF EXISTS synchronization_runs CASCADE;
+DROP TABLE IF EXISTS replication_tasks CASCADE;
+DROP TABLE IF EXISTS file_tombstones CASCADE;
+ALTER TABLE IF EXISTS file_versions DROP CONSTRAINT IF EXISTS fk_file_versions_archive_server;
+DROP TABLE IF EXISTS storage_servers CASCADE;
+DROP TABLE IF EXISTS file_versions CASCADE;
+DROP TABLE IF EXISTS files CASCADE;
+DROP TABLE IF EXISTS folder_permissions CASCADE;
+DROP TABLE IF EXISTS folders CASCADE;
+DROP TABLE IF EXISTS user_roles CASCADE;
+DROP TABLE IF EXISTS users CASCADE;
+DROP TABLE IF EXISTS departments CASCADE;
+DROP TABLE IF EXISTS roles CASCADE;
+

@@ -1,0 +1,430 @@
+openapi: 3.0.3
+info:
+  title: VaultSync Distributed File Storage & Synchronization API
+  version: 1.0.0
+  description: |
+    Central REST API and orchestration service for the VaultSync 6-server distributed file
+    storage, replication, versioning, and synchronization platform.
+
+    Supports both:
+    - HttpOnly session cookie (`vaultsync_session`) + double-submit CSRF header (`X-CSRF-Token`)
+    - `Authorization: Bearer <jwt>` for programmatic and CLI clients
+servers:
+  - url: http://localhost:3000
+    description: Local Docker Compose Web Proxy (recommended)
+  - url: http://localhost:8081
+    description: Local Docker Compose Direct Central API
+  - url: https://api.vaultsync.example.com
+    description: Production DigitalOcean API
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: vaultsync_session
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            request_id: { type: string }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        username: { type: string }
+        full_name: { type: string }
+        department_id: { type: string, format: uuid, nullable: true }
+        department_name: { type: string }
+        roles:
+          type: array
+          items: { type: string }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+    Folder:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        parent_id: { type: string, format: uuid, nullable: true }
+        department_id: { type: string, format: uuid, nullable: true }
+        owner_id: { type: string, format: uuid }
+        owner_username: { type: string }
+        storage_key: { type: string }
+        logical_path: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    FileRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        folder_id: { type: string, format: uuid }
+        folder_name: { type: string }
+        name: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        sha256_checksum: { type: string }
+        storage_key: { type: string }
+        current_version: { type: integer }
+        upload_status: { type: string, enum: [uploading, uploaded, failed] }
+        replication_status: { type: string, enum: [pending, replicating, replicated, failed] }
+        archive_status: { type: string, enum: [pending, archived, failed] }
+        last_replication_error: { type: string }
+        is_deleted: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    FileVersion:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        file_id: { type: string, format: uuid }
+        version_number: { type: integer }
+        original_filename: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        sha256_checksum: { type: string }
+        operation_type: { type: string, enum: [upload, replace, restore, delete_snapshot] }
+        performed_by: { type: string, format: uuid }
+        performed_by_username: { type: string }
+        archive_object_key: { type: string }
+        archive_verified: { type: boolean }
+        created_at: { type: string, format: date-time }
+    StorageServer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        role: { type: string, enum: [primary, secondary, archive] }
+        region: { type: string }
+        base_url: { type: string }
+        status: { type: string, enum: [healthy, degraded, offline, unknown] }
+        total_bytes: { type: integer, format: int64 }
+        used_bytes: { type: integer, format: int64 }
+        free_bytes: { type: integer, format: int64 }
+        latency_ms: { type: integer }
+        last_checked_at: { type: string, format: date-time, nullable: true }
+    SyncRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        trigger_type: { type: string }
+        status: { type: string, enum: [running, completed, partial_failure, failed] }
+        total_items: { type: integer }
+        checked_items: { type: integer }
+        repaired_items: { type: integer }
+        failed_items: { type: integer }
+        summary: { type: string }
+        started_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time, nullable: true }
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+paths:
+  /healthz:
+    get:
+      summary: API health check
+      security: []
+      responses:
+        '200': { description: Healthy }
+  /api/auth/login:
+    post:
+      summary: Authenticate user and issue session cookie + JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier, password]
+              properties:
+                identifier: { type: string }
+                password: { type: string }
+      responses:
+        '200': { description: Login successful }
+        '401': { description: Invalid credentials }
+        '429': { description: Rate limited }
+  /api/auth/logout:
+    post:
+      summary: Clear session cookies
+      security: []
+      responses:
+        '200': { description: Logged out }
+  /api/auth/me:
+    get:
+      summary: Get current authenticated user
+      responses:
+        '200': { description: Current user }
+  /api/auth/password:
+    post:
+      summary: Change current user password
+      responses:
+        '200': { description: Password updated }
+  /api/dashboard:
+    get:
+      summary: Get system overview metrics, node health, and recent audit activity
+      responses:
+        '200': { description: Dashboard summary }
+  /api/users:
+    get:
+      summary: List users (Admin only)
+      responses:
+        '200': { description: User list }
+    post:
+      summary: Create user (Admin only)
+      responses:
+        '201': { description: Created user }
+  /api/users/{id}:
+    patch:
+      summary: Update user (Admin only)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated user }
+    delete:
+      summary: Delete or deactivate user (Admin only)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Deleted user }
+  /api/departments:
+    get:
+      summary: List departments (Admin only)
+      responses:
+        '200': { description: Departments }
+    post:
+      summary: Create department (Admin only)
+      responses:
+        '201': { description: Created department }
+  /api/folders:
+    get:
+      summary: List permitted folders
+      parameters:
+        - in: query
+          name: parent_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: all
+          schema: { type: boolean }
+        - in: query
+          name: search
+          schema: { type: string }
+      responses:
+        '200': { description: Folder list }
+    post:
+      summary: Create folder across PostgreSQL, Primary, Secondary, and Archive
+      responses:
+        '201': { description: Folder created }
+  /api/folders/{id}:
+    get:
+      summary: Get folder details, breadcrumbs, subfolders, files, and effective permissions
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Folder details }
+    patch:
+      summary: Rename or move folder
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Folder updated }
+    delete:
+      summary: Delete empty folder
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Folder deleted }
+  /api/folders/{id}/permissions:
+    get:
+      summary: List explicit folder permissions
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Folder ACL rules }
+    put:
+      summary: Replace explicit folder permissions
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated ACL rules }
+  /api/files:
+    get:
+      summary: List permitted files
+      parameters:
+        - in: query
+          name: folder_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: include_deleted
+          schema: { type: boolean }
+      responses:
+        '200': { description: File list }
+  /api/files/upload:
+    post:
+      summary: Stream-upload file to Primary and enqueue replication & archival
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [folder_id, file]
+              properties:
+                folder_id: { type: string, format: uuid }
+                file: { type: string, format: binary }
+      responses:
+        '201': { description: Uploaded to primary; replication and archive tasks queued }
+  /api/files/{id}:
+    get:
+      summary: Get file metadata
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: File metadata }
+    patch:
+      summary: Rename or move file
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: File updated }
+    delete:
+      summary: Preserve archive snapshot, tombstone file, and delete live copies
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: File deleted with archive preserved }
+  /api/files/{id}/download:
+    get:
+      summary: Stream-download file from Primary (or Secondary fallback)
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: File binary stream }
+  /api/files/{id}/versions:
+    get:
+      summary: List immutable version history for a file
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: File version history }
+  /api/files/{id}/versions/{versionId}/download:
+    get:
+      summary: Download a historical version directly from Archive storage
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: versionId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Archived version stream }
+  /api/files/{id}/versions/{versionId}/restore:
+    post:
+      summary: Restore an archived version as a new current version
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: versionId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Restored file metadata }
+  /api/sync:
+    post:
+      summary: Trigger full distributed synchronization & checksum reconciliation (Admin only)
+      responses:
+        '200': { description: Synchronization completed }
+  /api/sync/status:
+    get:
+      summary: Get replication queue counts and latest sync status
+      responses:
+        '200': { description: Sync status }
+  /api/sync/runs:
+    get:
+      summary: List synchronization runs
+      responses:
+        '200': { description: Sync runs }
+  /api/sync/runs/{id}:
+    get:
+      summary: Get detailed items for a synchronization run
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Sync run details }
+  /api/sync/tasks/retry:
+    post:
+      summary: Reset and immediately retry all failed replication tasks (Admin only)
+      responses:
+        '200': { description: Failed tasks requeued }
+  /api/storage/servers:
+    get:
+      summary: List registered storage servers and disk usage
+      responses:
+        '200': { description: Storage server list }
+  /api/storage/health:
+    get:
+      summary: Actively probe all storage servers and refresh status
+      responses:
+        '200': { description: Fresh storage server health }
+  /api/audit-logs:
+    get:
+      summary: Query security and operational audit logs (Admin only)
+      responses:
+        '200': { description: Audit logs }
+

@@ -1,0 +1,27 @@
+[Unit]
+Description=VaultSync Central API and Replication Orchestrator
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vaultsync
+Group=vaultsync
+WorkingDirectory=/opt/vaultsync
+EnvironmentFile=/etc/vaultsync/api.env
+ExecStart=/usr/local/bin/vaultsync-api
+Restart=always
+RestartSec=5
+TimeoutStopSec=25
+LimitNOFILE=65536
+
+# Systemd Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/vaultsync
+
+[Install]
+WantedBy=multi-user.target
+

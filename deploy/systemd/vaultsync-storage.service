@@ -1,0 +1,26 @@
+[Unit]
+Description=VaultSync Distributed Storage Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vaultsync
+Group=vaultsync
+EnvironmentFile=/etc/vaultsync/storage.env
+ExecStart=/usr/local/bin/storage-service
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+LimitNOFILE=65536
+
+# Systemd Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/distributed-storage
+
+[Install]
+WantedBy=multi-user.target
+
