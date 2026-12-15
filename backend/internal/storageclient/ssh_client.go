@@ -239,6 +239,7 @@ func ensureDirsSFTP(sc *sftp.Client, root string) error {
 		path.Join(root, "temporary"),
 		path.Join(root, "archive"),
 		path.Join(root, "archive", "folders"),
+		path.Join(root, "browse"),
 		path.Join(root, "metadata", "files"),
 		path.Join(root, "metadata", "folders"),
 		path.Join(root, "metadata", "archive"),
@@ -249,6 +250,60 @@ func ensureDirsSFTP(sc *sftp.Client, root string) error {
 		}
 	}
 	return nil
+}
+
+func sanitizeBrowseSegment(seg string) string {
+	seg = strings.TrimSpace(seg)
+	seg = strings.ReplaceAll(seg, "/", "_")
+	seg = strings.ReplaceAll(seg, "\\", "_")
+	seg = strings.ReplaceAll(seg, "\x00", "")
+	if seg == "" || seg == "." || seg == ".." {
+		return ""
+	}
+	return seg
+}
+
+func browseFolderPath(root, logicalPath string) (string, bool) {
+	parts := strings.Split(logicalPath, "/")
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := sanitizeBrowseSegment(p); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return "", false
+	}
+	return path.Join(append([]string{root, "browse"}, clean...)...), true
+}
+
+func readFolderMetaSFTP(sc *sftp.Client, root, folderID string) *FolderMetadata {
+	if folderID == "" || validateKey(folderID) != nil {
+		return nil
+	}
+	mf, err := sc.Open(path.Join(root, "metadata", "folders", folderID+".json"))
+	if err != nil {
+		return nil
+	}
+	defer mf.Close()
+	var fm FolderMetadata
+	if json.NewDecoder(mf).Decode(&fm) != nil {
+		return nil
+	}
+	return &fm
+}
+
+func readObjectMetaSFTP(sc *sftp.Client, root, key string) *ObjectMetadata {
+	mf, err := sc.Open(path.Join(root, "metadata", "files", key+".json"))
+	if err != nil {
+		return nil
+	}
+	defer mf.Close()
+	var om ObjectMetadata
+	if json.NewDecoder(mf).Decode(&om) != nil {
+		return nil
+	}
+	return &om
 }
 
 func validateKey(k string) error {
@@ -340,6 +395,21 @@ func (c *SSHClient) PutObject(ctx context.Context, node NodeTarget, key, expecte
 	if err := writeJSONAtomicSFTP(sftpCli, target.root, metaPath, meta); err != nil {
 		return nil, err
 	}
+
+	// Best-effort human-readable symlink under /srv/distributed-storage/browse/<FolderName>/<FileName>
+	if safeName := sanitizeBrowseSegment(filename); safeName != "" {
+		browseDir := path.Join(target.root, "browse")
+		if fm := readFolderMetaSFTP(sftpCli, target.root, folderID); fm != nil {
+			if fp, ok := browseFolderPath(target.root, fm.LogicalPath); ok {
+				browseDir = fp
+			}
+		}
+		if sftpCli.MkdirAll(browseDir) == nil {
+			linkPath := path.Join(browseDir, safeName)
+			_ = sftpCli.Remove(linkPath)
+			_ = sftpCli.Symlink(destPath, linkPath)
+		}
+	}
 	return meta, nil
 }
 
@@ -411,6 +481,19 @@ func (c *SSHClient) DeleteObject(ctx context.Context, node NodeTarget, key strin
 	}
 	defer sftpCli.Close()
 	defer sshCli.Close()
+
+	// Remove human-readable symlink before deleting metadata
+	if om := readObjectMetaSFTP(sftpCli, target.root, key); om != nil {
+		if safeName := sanitizeBrowseSegment(om.Filename); safeName != "" {
+			browseDir := path.Join(target.root, "browse")
+			if fm := readFolderMetaSFTP(sftpCli, target.root, om.FolderID); fm != nil {
+				if fp, ok := browseFolderPath(target.root, fm.LogicalPath); ok {
+					browseDir = fp
+				}
+			}
+			_ = sftpCli.Remove(path.Join(browseDir, safeName))
+		}
+	}
 
 	_ = sftpCli.Remove(path.Join(target.root, "files", key))
 	_ = sftpCli.Remove(path.Join(target.root, "metadata", "files", key+".json"))
@@ -515,6 +598,22 @@ func (c *SSHClient) PutArchive(ctx context.Context, node NodeTarget, fileID, ver
 	}
 	if err := writeJSONAtomicSFTP(sftpCli, target.root, metaPath, meta); err != nil {
 		return nil, err
+	}
+
+	// Best-effort human-readable archive symlink under /srv/distributed-storage/browse/archive/
+	if safeName := sanitizeBrowseSegment(filename); safeName != "" {
+		archBrowseDir := path.Join(target.root, "browse", "archive")
+		if sftpCli.MkdirAll(archBrowseDir) == nil {
+			linkPath := path.Join(archBrowseDir, safeName)
+			if _, statErr := sftpCli.Lstat(linkPath); statErr == nil {
+				shortVer := versionID
+				if len(shortVer) > 8 {
+					shortVer = shortVer[:8]
+				}
+				linkPath = path.Join(archBrowseDir, shortVer+"_"+safeName)
+			}
+			_ = sftpCli.Symlink(destPath, linkPath)
+		}
 	}
 	return meta, nil
 }
@@ -634,8 +733,22 @@ func (c *SSHClient) PutFolder(ctx context.Context, node NodeTarget, meta FolderM
 	}
 	meta.UpdatedAt = now
 	metaPath := path.Join(target.root, "metadata", "folders", meta.FolderID+".json")
+	prevMeta := readFolderMetaSFTP(sftpCli, target.root, meta.FolderID)
 	if err := writeJSONAtomicSFTP(sftpCli, target.root, metaPath, &meta); err != nil {
 		return nil, err
+	}
+
+	// Best-effort human-readable directory under /srv/distributed-storage/browse/<LogicalPath>
+	if newBrowse, ok := browseFolderPath(target.root, meta.LogicalPath); ok {
+		if prevMeta != nil && prevMeta.LogicalPath != meta.LogicalPath {
+			if oldBrowse, oldOK := browseFolderPath(target.root, prevMeta.LogicalPath); oldOK && oldBrowse != newBrowse {
+				_ = sftpCli.MkdirAll(path.Dir(newBrowse))
+				if sftpCli.Rename(oldBrowse, newBrowse) != nil {
+					_ = sftpCli.MkdirAll(newBrowse)
+				}
+			}
+		}
+		_ = sftpCli.MkdirAll(newBrowse)
 	}
 	return &meta, nil
 }
@@ -666,6 +779,11 @@ func (c *SSHClient) DeleteFolder(ctx context.Context, node NodeTarget, folderID 
 		return nil
 	}
 
+	if prevMeta := readFolderMetaSFTP(sftpCli, target.root, folderID); prevMeta != nil {
+		if oldBrowse, ok := browseFolderPath(target.root, prevMeta.LogicalPath); ok {
+			_ = sftpCli.RemoveAll(oldBrowse)
+		}
+	}
 	_ = sftpCli.RemoveAll(path.Join(target.root, "files", "folders", folderID))
 	_ = sftpCli.Remove(metaPath)
 	return nil
